@@ -1,6 +1,8 @@
-import { Badge, Table } from "@medusajs/ui"
-import { useState } from "react"
+import { Badge, Container, createDataTableColumnHelper } from "@medusajs/ui"
+import { DataTable } from "@mercurjs/dashboard-shared"
 import type { ImportChangeDto } from "../../lib/api-types"
+import { TABLE_PREFIX } from "../lib/constants"
+import { useTableOffset } from "../lib/use-table-page"
 
 const PAGE_SIZE = 20
 
@@ -10,61 +12,65 @@ const ACTION_BADGES = {
   unchanged: { label: "No change", color: "grey" },
 } as const
 
-interface ChangesTableProps {
-  readonly changes: readonly ImportChangeDto[]
+const ResultBadges = ({ change }: { readonly change: ImportChangeDto }) => {
+  const badge = ACTION_BADGES[change.action]
+  return (
+    <div className="flex gap-x-2">
+      <Badge size="2xsmall" color={badge.color}>{badge.label}</Badge>
+      {change.creates_item ? <Badge size="2xsmall" color="purple">New stock item</Badge> : null}
+      {change.is_tracked ? null : <Badge size="2xsmall" color="orange">Stock not tracked</Badge>}
+    </div>
+  )
 }
 
-export const ChangesTable = ({ changes }: ChangesTableProps) => {
-  const [page, setPage] = useState(0)
-  if (changes.length === 0) return null
+const columnHelper = createDataTableColumnHelper<ImportChangeDto>()
+const columns = [
+  columnHelper.accessor("sku", { header: "SKU" }),
+  columnHelper.accessor("location_name", { header: "Location" }),
+  columnHelper.accessor("current", {
+    header: "Current stock",
+    headerAlign: "right",
+    cell: ({ getValue }) => <div className="text-right">{getValue() ?? "-"}</div>,
+  }),
+  columnHelper.accessor("next", {
+    header: "New stock",
+    headerAlign: "right",
+    cell: ({ getValue }) => <div className="text-right">{getValue()}</div>,
+  }),
+  columnHelper.display({ id: "result", header: "Result", cell: ({ row }) => <ResultBadges change={row.original} /> }),
+]
 
-  const pageCount = Math.ceil(changes.length / PAGE_SIZE)
-  const start = page * PAGE_SIZE
+interface ChangesTableProps {
+  readonly changes: readonly ImportChangeDto[]
+  readonly skippedCount: number
+  readonly isImporting: boolean
+  readonly onImport: () => void
+}
+
+export const ChangesTable = ({ changes, skippedCount, isImporting, onImport }: ChangesTableProps) => {
+  const offset = useTableOffset(TABLE_PREFIX.changes)
+  const saveCount = changes.filter((change) => change.action !== "unchanged").length
+
   return (
-    <div data-testid="inventory-import-changes">
-      <div className="overflow-x-auto">
-        <Table>
-          <Table.Header>
-            <Table.Row>
-              <Table.HeaderCell>SKU</Table.HeaderCell>
-              <Table.HeaderCell>Location</Table.HeaderCell>
-              <Table.HeaderCell className="text-right">Current stock</Table.HeaderCell>
-              <Table.HeaderCell className="text-right">New stock</Table.HeaderCell>
-              <Table.HeaderCell>Result</Table.HeaderCell>
-            </Table.Row>
-          </Table.Header>
-          <Table.Body>
-            {changes.slice(start, start + PAGE_SIZE).map((change) => {
-              const badge = ACTION_BADGES[change.action]
-              return (
-                <Table.Row key={change.line}>
-                  <Table.Cell>{change.sku}</Table.Cell>
-                  <Table.Cell>{change.location_name}</Table.Cell>
-                  <Table.Cell className="text-right">{change.current ?? "-"}</Table.Cell>
-                  <Table.Cell className="text-right">{change.next}</Table.Cell>
-                  <Table.Cell>
-                    <div className="flex gap-x-2">
-                      <Badge size="2xsmall" color={badge.color}>{badge.label}</Badge>
-                      {change.creates_item ? <Badge size="2xsmall" color="purple">New stock item</Badge> : null}
-                      {change.is_tracked ? null : <Badge size="2xsmall" color="orange">Stock not tracked</Badge>}
-                    </div>
-                  </Table.Cell>
-                </Table.Row>
-              )
-            })}
-          </Table.Body>
-        </Table>
-      </div>
-      <Table.Pagination
-        count={changes.length}
+    <Container className="divide-y p-0" data-testid="inventory-import-changes">
+      <DataTable
+        data={changes.slice(offset, offset + PAGE_SIZE)}
+        columns={columns}
+        getRowId={(change) => String(change.line)}
+        rowCount={changes.length}
         pageSize={PAGE_SIZE}
-        pageIndex={page}
-        pageCount={pageCount}
-        canPreviousPage={page > 0}
-        canNextPage={page < pageCount - 1}
-        previousPage={() => setPage((current) => current - 1)}
-        nextPage={() => setPage((current) => current + 1)}
+        prefix={TABLE_PREFIX.changes}
+        enableSearch={false}
+        heading="Check the changes"
+        headingLevel="h2"
+        subHeading={`${saveCount} to save, ${changes.length - saveCount} without change, ${skippedCount} with errors`}
+        action={{
+          label: isImporting ? "Importing..." : `Import ${saveCount} rows`,
+          disabled: saveCount === 0 || isImporting,
+          onClick: onImport,
+        }}
+        emptyState={{ empty: { heading: "Nothing to import", description: "No row in this file can be saved." } }}
       />
-    </div>
+    </Container>
   )
 }

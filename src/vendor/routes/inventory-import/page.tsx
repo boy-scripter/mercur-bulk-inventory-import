@@ -1,4 +1,5 @@
 import type { RouteConfig } from "@mercurjs/dashboard-sdk"
+import { SingleColumnPage } from "@mercurjs/dashboard-shared"
 import { ImportForm } from "../../components/import-form"
 import { ImportHistory } from "../../components/import-history"
 
@@ -13,9 +14,9 @@ export const handle = {
 
 export default function InventoryImportPage() {
   return (
-    <div className="flex flex-col gap-y-3" data-testid="inventory-import-page">
+    <SingleColumnPage>
       <ImportForm />
       <ImportHistory />
-    </div>
+    </SingleColumnPage>
   )
 }

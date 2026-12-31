@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "description": "Mercur vendor panel plugin: update stock for many SKUs from one CSV file, with a preview, skipped-row report and import history.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/boy-scripter/mercur-bulk-inventory-import.git"
+  },
   "files": [
     ".medusa/server",
     "src/vendor"

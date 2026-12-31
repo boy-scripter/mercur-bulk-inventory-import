@@ -1,17 +1,29 @@
-import { Button, Table, Text } from "@medusajs/ui"
+import { Container, createDataTableColumnHelper } from "@medusajs/ui"
+import { DataTable } from "@mercurjs/dashboard-shared"
 import type { SkippedRowDto } from "../../lib/api-types"
 import { toCsv } from "../../lib/csv"
 import { downloadCsv } from "../lib/browser"
+import { TABLE_PREFIX } from "../lib/constants"
+import { useTableOffset } from "../lib/use-table-page"
 
-const VISIBLE_ROWS = 50
+const PAGE_SIZE = 20
 // The first three columns match the template, so a corrected file can be uploaded as it is.
 const HEADER = ["sku", "location_id", "quantity", "reason", "line"]
+
+const columnHelper = createDataTableColumnHelper<SkippedRowDto>()
+const columns = [
+  columnHelper.accessor("line", { header: "Line" }),
+  columnHelper.accessor("sku", { header: "SKU", cell: ({ getValue }) => getValue() || "-" }),
+  columnHelper.accessor("quantity", { header: "Quantity" }),
+  columnHelper.accessor("reason", { header: "Reason" }),
+]
 
 interface SkippedRowsProps {
   readonly rows: readonly SkippedRowDto[]
 }
 
 export const SkippedRows = ({ rows }: SkippedRowsProps) => {
+  const offset = useTableOffset(TABLE_PREFIX.skipped)
   if (rows.length === 0) return null
 
   const download = (): void =>
@@ -21,38 +33,20 @@ export const SkippedRows = ({ rows }: SkippedRowsProps) => {
     )
 
   return (
-    <div data-testid="inventory-import-skipped">
-      <div className="flex items-center justify-between px-6 py-4">
-        <Text size="small" weight="plus" className="text-ui-fg-error">{`Rows with errors (${rows.length})`}</Text>
-        <Button size="small" variant="secondary" onClick={download}>Download errors</Button>
-      </div>
-      <div className="overflow-x-auto">
-        <Table>
-          <Table.Header>
-            <Table.Row>
-              <Table.HeaderCell>Line</Table.HeaderCell>
-              <Table.HeaderCell>SKU</Table.HeaderCell>
-              <Table.HeaderCell>Quantity</Table.HeaderCell>
-              <Table.HeaderCell>Reason</Table.HeaderCell>
-            </Table.Row>
-          </Table.Header>
-          <Table.Body>
-            {rows.slice(0, VISIBLE_ROWS).map((row) => (
-              <Table.Row key={row.line}>
-                <Table.Cell>{row.line}</Table.Cell>
-                <Table.Cell>{row.sku || "-"}</Table.Cell>
-                <Table.Cell>{row.quantity}</Table.Cell>
-                <Table.Cell>{row.reason}</Table.Cell>
-              </Table.Row>
-            ))}
-          </Table.Body>
-        </Table>
-      </div>
-      {rows.length > VISIBLE_ROWS ? (
-        <Text size="small" className="text-ui-fg-subtle px-6 py-4">
-          {`Showing the first ${VISIBLE_ROWS}. Download the file to see all of them.`}
-        </Text>
-      ) : null}
-    </div>
+    <Container className="divide-y p-0" data-testid="inventory-import-skipped">
+      <DataTable
+        data={rows.slice(offset, offset + PAGE_SIZE)}
+        columns={columns}
+        getRowId={(row) => String(row.line)}
+        rowCount={rows.length}
+        pageSize={PAGE_SIZE}
+        prefix={TABLE_PREFIX.skipped}
+        enableSearch={false}
+        heading="Rows with errors"
+        headingLevel="h2"
+        subHeading="These rows are not imported. Correct them in the downloaded file and upload it again."
+        action={{ label: "Download errors", onClick: download }}
+      />
+    </Container>
   )
 }
