@@ -24,6 +24,8 @@ export const listSchema = z.object({
   offset: z.coerce.number().int().min(0).default(0),
 })
 
+export const idSchema = z.object({ id: z.string().min(1) })
+
 export const templateSchema = z.object({ location_id: z.string().min(1).optional() })
 
 const describeIssue = (issue: z.core.$ZodIssue): string =>

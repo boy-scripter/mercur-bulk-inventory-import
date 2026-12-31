@@ -1,6 +1,6 @@
 {
   "name": "@xross-dev/mercur-inventory-import",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Mercur vendor panel plugin: update stock for many SKUs from one CSV file, with a preview, skipped-row report and import history.",
   "license": "MIT",
   "repository": {

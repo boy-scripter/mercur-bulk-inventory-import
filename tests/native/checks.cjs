@@ -3,7 +3,7 @@ const fs = require("node:fs")
 
 const HEADER = "sku,location_id,quantity"
 
-module.exports = async function runChecks({ base, password, db, seed, eventFile }) {
+module.exports = async function runChecks({ base, password, db, seed, eventFile, stop, start }) {
   const call = async (user, method, path, body, sellerId = user?.seller) => {
     const response = await fetch(base + path, {
       method,
@@ -31,8 +31,58 @@ module.exports = async function runChecks({ base, password, db, seed, eventFile 
   const apply = async (user, body) => {
     const checked = await preview(user, body)
     assert.equal(checked.status, 200, JSON.stringify(checked.body))
-    return await call(user, "POST", root, { ...body, import_id: checked.body.import_id })
+    const started = await call(user, "POST", root, { ...body, import_id: checked.body.import_id })
+    if (started.status !== 202) return started
+    return await finished(user, started.body.import.id)
   }
+  const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+  const find = async (user, id) => (await call(user, "GET", `${root}?limit=100`)).body.imports.find((row) => row.id === id)
+  /** Waits for the worker, and answers with the result and the skipped rows. */
+  const finished = async (user, id, seconds = 60) => {
+    for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(100)) {
+      const record = await find(user, id)
+      if (["completed", "failed"].includes(record.status)) {
+        const { body } = await call(user, "GET", `${root}/${id}/skipped`)
+        return { status: 200, body: { import: record, skipped: body.skipped } }
+      }
+    }
+    throw Error(`The import did not finish: ${JSON.stringify(await find(user, id))}`)
+  }
+  const begin = async (user, body) => {
+    const checked = await preview(user, body)
+    const { status, body: started } = await call(user, "POST", root, { ...body, import_id: checked.body.import_id })
+    assert.equal(status, 202, JSON.stringify(started))
+    return started.import
+  }
+  /** Copies BULK-0 many times in SQL. Creating thousands of offers through workflows would take too long. */
+  const cloneOffers = async (count) => {
+    const { rows: [{ owners }] } = await db.query(
+      `select table_name owners from information_schema.columns
+       where table_schema = 'public' and column_name in ('inventory_item_id', 'seller_id') group by table_name having count(*) = 2`
+    )
+    await db.query(`
+      with source as (
+        select o as offer, i as item, x as link, s as owner, l as level
+        from offer o
+        join offer_inventory_item x on x.offer_id = o.id
+        join inventory_item i on i.id = x.inventory_item_id
+        join "${owners}" s on s.inventory_item_id = i.id
+        join inventory_level l on l.inventory_item_id = i.id
+        where o.sku = 'BULK-0' and o.seller_id = '${a.seller}'
+        limit 1
+      ), n as (select generate_series(1, ${count}) n),
+      items as (insert into inventory_item select r.* from source, n, jsonb_populate_record(null::inventory_item, to_jsonb(item) || jsonb_build_object('id', 'iitem_big' || n, 'sku', 'big-' || n)) r),
+      offers as (insert into offer select r.* from source, n, jsonb_populate_record(null::offer, to_jsonb(offer) || jsonb_build_object('id', 'offer_big' || n, 'sku', 'BIG-' || n)) r),
+      owners as (insert into "${owners}" select r.* from source, n, jsonb_populate_record(null::"${owners}", to_jsonb(owner) || jsonb_build_object('id', 'own_big' || n, 'inventory_item_id', 'iitem_big' || n)) r),
+      links as (insert into offer_inventory_item select r.* from source, n, jsonb_populate_record(null::offer_inventory_item, to_jsonb(link) || jsonb_build_object('id', 'link_big' || n, 'inventory_item_id', 'iitem_big' || n, 'offer_id', 'offer_big' || n)) r)
+      insert into inventory_level select r.* from source, n, jsonb_populate_record(null::inventory_level, to_jsonb(level) || jsonb_build_object('id', 'ilev_big' || n, 'inventory_item_id', 'iitem_big' || n)) r`)
+  }
+  const bigLevels = async () => {
+    const { rows } = await db.query("select inventory_item_id || '|' || location_id as key, stocked_quantity::int stocked from inventory_level where inventory_item_id like 'iitem_big%'")
+    return new Map(rows.map(({ key, stocked }) => [key, stocked]))
+  }
+  const BIG = 5000
+  const bigRows = (quantity) => Array.from({ length: BIG }, (_, n) => [`BIG-${n + 1},${delhi},${quantity}`, `BIG-${n + 1},${pune},${quantity}`]).flat()
   const level = async (user, sku, location = user.locations[0]) => {
     const { rows: [row] } = await db.query(
       `select l.id, l.stocked_quantity::int stocked, l.reserved_quantity::int reserved, x.inventory_item_id item
@@ -181,7 +231,8 @@ module.exports = async function runChecks({ base, password, db, seed, eventFile 
       const { body: checked } = await preview(a, body)
       const send = () => call(a, "POST", root, { ...body, import_id: checked.import_id })
       const statuses = (await Promise.all(Array.from({ length: 5 }, send))).map(({ status }) => status).sort()
-      assert.deepEqual(statuses, [200, 409, 409, 409, 409])
+      assert.deepEqual(statuses, [202, 409, 409, 409, 409])
+      await finished(a, checked.import_id)
       assert.equal((await send()).status, 409)
       assert.equal((await level(a, "ADD")).stocked, 15)
       assert.ok((await preview(a, body)).body.last_imported_at, "the repeat must be reported")
@@ -230,12 +281,13 @@ module.exports = async function runChecks({ base, password, db, seed, eventFile 
       assert.deepEqual(dates, [...dates].sort().reverse())
       assert.ok(!mine.imports.some(({ id }) => id === theirs.imports[0].id))
     },
-    "a failed write saves nothing and is recorded as failed": async () => {
+    "a batch that cannot be saved is undone and reported": async () => {
       const before = await level(a, "BULK-2")
       await db.query("alter table inventory_level add constraint test_block check (stocked_quantity <> 666) not valid")
       try {
-        const { status } = await apply(a, request([`BULK-2,${delhi},50`, `BULK-2,${pune},5`, `NEW-FAIL,${delhi},2`, `BULK-3,${delhi},666`]))
-        assert.ok(status >= 400)
+        const { body } = await apply(a, request([`BULK-2,${delhi},50`, `BULK-2,${pune},5`, `NEW-FAIL,${delhi},2`, `BULK-3,${delhi},666`]))
+        assert.deepEqual([body.import.status, body.import.saved, body.import.skipped], ["failed", 0, 4])
+        assert.ok(body.skipped.every(({ reason }) => /Import this row again/.test(reason)))
       } finally {
         await db.query("alter table inventory_level drop constraint test_block")
       }
@@ -249,13 +301,113 @@ module.exports = async function runChecks({ base, password, db, seed, eventFile 
       assert.equal((await call(a, "GET", root)).body.imports[1].status, "failed")
       assert.equal((await apply(a, request([`BULK-3,${delhi},6`]))).body.import.saved, 1, "the locks must be free again")
     },
+    "imports of one vendor run in the order they were sent": async () => {
+      const first = await begin(a, request([`BULK-10,${delhi},5`]))
+      const second = await begin(a, request([`BULK-10,${delhi},3`], "add"))
+      await Promise.all([finished(a, first.id), finished(a, second.id)])
+      assert.equal((await level(a, "BULK-10")).stocked, 8)
+    },
+    "a repeated row is found across batches": async () => {
+      await cloneOffers(BIG)
+      const rows = [...bigRows(1).slice(0, 250), `BIG-1,${delhi},1`]
+      const { body } = await apply(a, request(rows, "add"))
+      assert.deepEqual([body.import.saved, body.import.skipped], [250, 1])
+      assert.match(body.skipped[0].reason, /Repeats/)
+      assert.equal((await bigLevels()).get(`iitem_big1|${delhi}`), 11)
+    },
+    "a bad batch does not stop the others": async () => {
+      await db.query("alter table inventory_level add constraint test_block check (stocked_quantity <> 666) not valid")
+      try {
+        const rows = bigRows(20).slice(0, 300)
+        rows[150] = rows[150].replace(/20$/, "666")
+        const { body } = await apply(a, request(rows))
+        assert.deepEqual([body.import.status, body.import.saved, body.import.skipped, body.import.total], ["completed", 200, 100, 300])
+        assert.deepEqual([body.skipped[0].line, body.skipped.at(-1).line], [102, 201])
+      } finally {
+        await db.query("alter table inventory_level drop constraint test_block")
+      }
+    },
+    "a stopped import can be continued by hand, by its vendor only": async () => {
+      // As left behind by a server that died while saving: one row saved, one not, one changed by a sale since then.
+      const { id } = await begin(a, request([`BULK-11,${delhi},5`, `BULK-12,${delhi},5`, `BULK-13,${delhi},5`], "add"))
+      await finished(a, id)
+      const skus = ["BULK-11", "BULK-12", "BULK-13"]
+      const levels = await Promise.all(skus.map((sku) => level(a, sku)))
+      const rows = skus.map((sku, index) => ({ line: index + 2, sku, location_id: delhi, quantity: 5 }))
+      const targets = rows.map(({ line, sku, location_id }, index) => ({ line, sku, location_id, lock_key: levels[index].item, before: 10, after: 15 }))
+      await db.query("update inventory_level set stocked_quantity = 10, raw_stocked_quantity = '{\"value\":\"10\"}' where id = $1", [levels[1].id])
+      await db.query("update inventory_level set stocked_quantity = 14, raw_stocked_quantity = '{\"value\":\"14\"}' where id = $1", [levels[2].id])
+      await db.query("update inventory_import_batch set status = 'saving', saved = 0, rows = $2, targets = $3 where import_id = $1 and position = 1", [id, JSON.stringify(rows), JSON.stringify(targets)])
+      await db.query("update inventory_import set status = 'processing', saved = 0, updated_at = now() - interval '1 minute' where id = $1", [id])
+
+      assert.equal((await find(a, id)).is_stalled, true)
+      assert.equal((await call(b, "POST", `${root}/${id}/resume`)).status, 404)
+      assert.equal((await call(b, "GET", `${root}/${id}/skipped`)).status, 404)
+      assert.equal((await call(viewer, "POST", `${root}/${id}/resume`)).status, 403)
+      await db.query("update inventory_import set claimed_until = now() + interval '1 minute' where id = $1", [id])
+      assert.equal((await call(a, "POST", `${root}/${id}/resume`)).status, 409, "another worker is on it")
+      assert.equal((await find(a, id)).is_stalled, false)
+      await db.query("update inventory_import set claimed_until = null where id = $1", [id])
+
+      const answers = await Promise.all([1, 2, 3].map(() => call(a, "POST", `${root}/${id}/resume`)))
+      assert.ok(answers.some(({ status }) => status === 202))
+      const { body } = await finished(a, id)
+      assert.deepEqual([body.import.saved, body.import.skipped], [2, 1])
+      assert.match(body.skipped[0].reason, /Please check the stock/)
+      assert.deepEqual((await Promise.all(skus.map((sku) => level(a, sku)))).map(({ stocked }) => stocked), [15, 15, 14])
+      assert.equal((await call(a, "POST", `${root}/${id}/resume`)).status, 409, "finished")
+    },
+    "10,000 rows are saved while orders keep coming": async () => {
+      const file = request(bigRows(50))
+      const began = Date.now()
+      const checked = await preview(a, file)
+      const checkedAt = Date.now()
+      const started = await call(a, "POST", root, { ...file, import_id: checked.body.import_id })
+      const startedAt = Date.now()
+      assert.equal(started.status, 202, JSON.stringify(started.body))
+      const waits = []
+      for (let n = 0; n < 15; n += 1) {
+        const at = Date.now()
+        const { status, body } = await call(a, "POST", "/vendor/reservations", { location_id: delhi, inventory_item_id: `iitem_big${1 + n * 300}`, quantity: 1 })
+        assert.equal(status, 200, JSON.stringify(body))
+        waits.push(Date.now() - at)
+      }
+      const { body } = await finished(a, started.body.import.id, 900)
+      console.log(`TIMES check ${checkedAt - began} ms, start ${startedAt - checkedAt} ms, all saved ${Date.now() - startedAt} ms, slowest order ${Math.max(...waits)} ms`)
+      assert.deepEqual([body.import.saved + body.import.unchanged, body.import.skipped, body.import.total], [BIG * 2, 0, BIG * 2])
+      const levels = await bigLevels()
+      assert.equal(levels.size, BIG * 2)
+      assert.ok([...levels.values()].every((stocked) => stocked === 50))
+      const { rows: [{ reserved }] } = await db.query("select sum(reserved_quantity)::int reserved from inventory_level where inventory_item_id like 'iitem_big%'")
+      assert.equal(reserved, 15, "no order may be lost")
+    },
+    "a server that dies in the middle continues after its restart and adds nothing twice": async () => {
+      const rows = bigRows(7).slice(0, 3000)
+      const { id } = await begin(a, request(rows, "add"))
+      const deadline = Date.now() + 60_000
+      while ((await find(a, id)).saved < 500) {
+        assert.ok(Date.now() < deadline, "the import is too slow to be cut off")
+        await sleep(20)
+      }
+      await stop()
+      const { rows: [cut] } = await db.query("select status, saved from inventory_import where id = $1", [id])
+      assert.ok(cut.status === "processing" && cut.saved < rows.length, JSON.stringify(cut))
+      await start()
+      const { body } = await finished(a, id, 120)
+      console.log(`RESTART cut off at ${cut.saved}, then saved ${body.import.saved}, unclear ${body.import.skipped}`)
+      assert.equal(body.import.saved + body.import.skipped, rows.length)
+      const values = [...(await bigLevels()).values()]
+      assert.equal(values.filter((stocked) => ![50, 57].includes(stocked)).length, 0, "nothing may be added twice")
+      assert.ok(values.filter((stocked) => stocked === 57).length >= body.import.saved)
+    },
   }
 
   let failures = 0
   for (const [name, check] of Object.entries(checks)) {
+    const began = Date.now()
     try {
       await check()
-      console.log(`PASS ${name}`)
+      console.log(`PASS ${name} (${Date.now() - began} ms)`)
     } catch (error) {
       failures += 1
       console.log(`FAIL ${name}\n${error.stack}`)

@@ -1,11 +1,12 @@
 import { createClient, vendorAuth } from "@mercurjs/client"
 import type {
   ApplyImportRequest,
-  ApplyImportResponse,
   ImportListResponse,
   ImportRequest,
   LocationsResponse,
   PreviewResponse,
+  SkippedRowsResponse,
+  StartImportResponse,
   TemplateResponse,
 } from "../../lib/api-types"
 
@@ -16,10 +17,14 @@ interface InventoryImportVendorClient {
   readonly vendor: {
     readonly inventoryImport: {
       query(input: { readonly limit: number; readonly offset: number }): Promise<ImportListResponse>
-      mutate(input: ApplyImportRequest): Promise<ApplyImportResponse>
+      mutate(input: ApplyImportRequest): Promise<StartImportResponse>
       readonly preview: { mutate(input: ImportRequest): Promise<PreviewResponse> }
       readonly template: { query(input: { readonly location_id?: string }): Promise<TemplateResponse> }
       readonly locations: { query(): Promise<LocationsResponse> }
+      readonly $id: {
+        readonly resume: { mutate(input: { readonly $id: string }): Promise<StartImportResponse> }
+        readonly skipped: { query(input: { readonly $id: string }): Promise<SkippedRowsResponse> }
+      }
     }
   }
 }

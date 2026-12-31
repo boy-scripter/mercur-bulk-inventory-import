@@ -14,6 +14,8 @@ export default defineMiddlewares({
     { matcher: "/vendor/inventory-import", method: ["GET"], middlewares: [canView] },
     { matcher: "/vendor/inventory-import/locations", method: ["GET"], middlewares: [canView] },
     { matcher: "/vendor/inventory-import/template", method: ["GET"], middlewares: [canView] },
+    { matcher: "/vendor/inventory-import/:id/skipped", method: ["GET"], middlewares: [canView] },
+    { matcher: "/vendor/inventory-import/:id/resume", method: ["POST"], middlewares: [canEdit] },
     { matcher: "/vendor/inventory-import", method: ["POST"], bodyParser, middlewares: [canEdit] },
     { matcher: "/vendor/inventory-import/preview", method: ["POST"], bodyParser, middlewares: [canEdit] },
   ],

@@ -1,7 +1,8 @@
 export const IMPORT_MODES = ["set", "add"] as const
 export type ImportMode = (typeof IMPORT_MODES)[number]
 
-export type ImportStatus = "processing" | "completed" | "failed"
+export const IMPORT_STATUSES = ["queued", "processing", "completed", "failed"] as const
+export type ImportStatus = (typeof IMPORT_STATUSES)[number]
 
 /** A row that can be saved. `current` is null when the SKU is not stocked at the location yet. */
 export interface ImportChangeDto {
@@ -56,8 +57,12 @@ export interface PreviewResponse {
   readonly last_imported_at: string | null
 }
 
-export interface ApplyImportResponse {
+/** The import runs in the background. Its progress is in the import list. */
+export interface StartImportResponse {
   readonly import: ImportDto
+}
+
+export interface SkippedRowsResponse {
   readonly skipped: readonly SkippedRowDto[]
 }
 
@@ -68,6 +73,10 @@ export interface ImportDto {
   /** Null when each row named its own location. */
   readonly location_name: string | null
   readonly status: ImportStatus
+  /** True when the import is not finished and no worker is on it. */
+  readonly is_stalled: boolean
+  /** Rows of the file with a quantity. */
+  readonly total: number
   readonly saved: number
   readonly unchanged: number
   readonly skipped: number

@@ -65,7 +65,7 @@ export const ChangesTable = ({ changes, skippedCount, isImporting, onImport }: C
         headingLevel="h2"
         subHeading={`${saveCount} to save, ${changes.length - saveCount} without change, ${skippedCount} with errors`}
         action={{
-          label: isImporting ? "Importing..." : `Import ${saveCount} rows`,
+          label: isImporting ? "Starting..." : `Import ${saveCount} rows`,
           disabled: saveCount === 0 || isImporting,
           onClick: onImport,
         }}

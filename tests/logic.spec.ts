@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { MAX_FILLED_ROWS } from "../src/lib/constants"
 import { parseCsv, toCsv } from "../src/lib/csv"
 import { type PlanOptions, type SellerStock, type StockItem, planImport } from "../src/lib/plan-import"
+import { settleTargets } from "../src/lib/settle-targets"
 import { StockFileError, readStockFile } from "../src/lib/read-stock-file"
 
 const HEADER = "sku,location_id,quantity"
@@ -101,5 +102,32 @@ describe("planImport", () => {
     expect(plan("A,,20").skipped[0]?.reason).toBe("Location is missing")
     const single: SellerStock = { ...stock, locations: new Map([["L1", "Delhi"]]) }
     expect(plan("A,,20", "set", single).changes[0]?.location_id).toBe("L1")
+  })
+})
+
+describe("settleTargets", () => {
+  const target = (sku: string, before: number | null, after: number) => ({ line: 2, sku, location_id: "loc", lock_key: sku, before, after })
+  const stockOf = (levels: Record<string, number | null>): SellerStock => ({
+    locations: new Map([["loc", "Main"]]),
+    items: new Map(
+      Object.entries(levels).map(([sku, stocked]) => [
+        sku,
+        {
+          offer_id: `offer_${sku}`,
+          inventory_item_id: `item_${sku}`,
+          is_tracked: true,
+          levels: new Map(stocked === null ? [] : [["loc", { stocked, reserved: 0 }]]),
+        },
+      ])
+    ),
+  })
+
+  it("tells saved, not saved and unclear rows apart", () => {
+    const targets = [target("SAVED", 10, 15), target("NOT", 10, 15), target("MOVED", 10, 15), target("NEW", null, 0), target("NEW-NOT", null, 5), target("GONE", 3, 5)]
+    const result = settleTargets(targets, stockOf({ SAVED: 15, NOT: 10, MOVED: 14, NEW: 0, "NEW-NOT": null }))
+    const skus = (rows: readonly { readonly sku: string }[]) => rows.map(({ sku }) => sku)
+    expect(skus(result.saved)).toEqual(["SAVED", "NEW"])
+    expect(skus(result.notSaved)).toEqual(["NOT", "NEW-NOT"])
+    expect(skus(result.unclear)).toEqual(["MOVED", "GONE"])
   })
 })

@@ -1,18 +1,19 @@
-import { Container, InlineTip, StatusBadge, Text, createDataTableColumnHelper } from "@medusajs/ui"
+import { Container, StatusBadge, Text, createDataTableColumnHelper } from "@medusajs/ui"
 import { DataTable, useDate } from "@mercurjs/dashboard-shared"
-import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import type { ImportDto } from "../../lib/api-types"
 import { toMessage } from "../lib/browser"
-import { HISTORY_KEY, inventoryImport } from "../lib/client"
 import { TABLE_PREFIX } from "../lib/constants"
+import { useImportHistory } from "../lib/use-import-history"
 import { useTableOffset } from "../lib/use-table-page"
+import { ImportActions } from "./import-actions"
 
 const PAGE_SIZE = 10
 
 const STATUS_BADGES = {
   completed: { label: "Completed", color: "green" },
-  failed: { label: "Failed, nothing saved", color: "red" },
-  processing: { label: "Not finished", color: "orange" },
+  failed: { label: "Failed", color: "red" },
+  queued: { label: "Waiting", color: "grey" },
+  processing: { label: "Importing", color: "blue" },
 } as const
 
 const DateTime = ({ value }: { readonly value: string }) => {
@@ -20,9 +21,15 @@ const DateTime = ({ value }: { readonly value: string }) => {
   return <>{getFullDate({ date: value, includeTime: true })}</>
 }
 
-const ImportStatus = ({ status }: { readonly status: ImportDto["status"] }) => {
-  const badge = STATUS_BADGES[status]
-  return <StatusBadge color={badge.color}>{badge.label}</StatusBadge>
+const ImportStatus = ({ row }: { readonly row: ImportDto }) => {
+  if (row.is_stalled) return <StatusBadge color="orange">Stopped</StatusBadge>
+  const { label, color } = STATUS_BADGES[row.status]
+  const doneCount = row.saved + row.unchanged + row.skipped
+  return (
+    <StatusBadge color={color}>
+      {row.status === "processing" ? `${label} ${doneCount} of ${row.total}` : label}
+    </StatusBadge>
+  )
 }
 
 const columnHelper = createDataTableColumnHelper<ImportDto>()
@@ -41,30 +48,20 @@ const columns = [
     header: "Mode",
     cell: ({ getValue }) => (getValue() === "add" ? "Added to stock" : "Set as total"),
   }),
-  columnHelper.accessor("status", { header: "Status", cell: ({ getValue }) => <ImportStatus status={getValue()} /> }),
+  columnHelper.accessor("status", { header: "Status", cell: ({ row }) => <ImportStatus row={row.original} /> }),
   countColumn("saved", "Saved"),
   countColumn("unchanged", "No change"),
   countColumn("skipped", "Skipped"),
+  columnHelper.display({ id: "actions", header: "", cell: ({ row }) => <ImportActions row={row.original} /> }),
 ]
 
 export const ImportHistory = () => {
   const offset = useTableOffset(TABLE_PREFIX.history)
-  const list = useQuery({
-    queryKey: [...HISTORY_KEY, offset],
-    queryFn: () => inventoryImport.query({ limit: PAGE_SIZE, offset }),
-    placeholderData: keepPreviousData,
-  })
+  const list = useImportHistory(PAGE_SIZE, offset)
   const imports = list.data?.imports ?? []
 
   return (
     <Container className="divide-y p-0" data-testid="inventory-import-history">
-      {imports.some((row) => row.status === "processing") ? (
-        <div className="px-6 py-4">
-          <InlineTip label="An import did not finish" variant="warning">
-            If it stays like this for more than a minute, check the stock of its SKUs before you upload the file again.
-          </InlineTip>
-        </div>
-      ) : null}
       {list.error ? (
         <Text size="small" className="text-ui-fg-error px-6 py-4">{toMessage(list.error)}</Text>
       ) : (

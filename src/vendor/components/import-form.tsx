@@ -7,7 +7,7 @@ import { useSearchParams } from "react-router-dom"
 import type { ImportMode, ImportRequest, PreviewResponse, SkippedRowDto } from "../../lib/api-types"
 import { MAX_FILE_CHARS, MAX_FILLED_ROWS } from "../../lib/constants"
 import { downloadCsv, toMessage } from "../lib/browser"
-import { LOCATIONS_KEY, inventoryImport } from "../lib/client"
+import { HISTORY_KEY, LOCATIONS_KEY, inventoryImport } from "../lib/client"
 import { TABLE_PREFIX } from "../lib/constants"
 import { offsetParam } from "../lib/use-table-page"
 import { ChangesTable } from "./changes-table"
@@ -102,15 +102,16 @@ export const ImportForm = () => {
     mutationFn: ({ request, preview }: CheckedFile) =>
       inventoryImport.mutate({ ...request, import_id: preview.import_id }),
     onSuccess: (result) => {
-      toast.success(`Stock saved for ${result.import.saved} rows`)
-      showResult(null, result.skipped)
+      toast.success("Import started", {
+        description: `${result.import.total} rows. You can leave this page. The progress is under Past imports.`,
+      })
       clearFile()
     },
-    onError: (error) => toast.error("The import did not complete", { description: toMessage(error) }),
+    onError: (error) => toast.error("The import could not be started", { description: toMessage(error) }),
     onSettled: async () => {
       // The check belongs to one import only. Its numbers are out of date now.
-      setChecked(null)
-      await queryClient.invalidateQueries()
+      clearResult()
+      await queryClient.invalidateQueries({ queryKey: HISTORY_KEY })
     },
   })
 
@@ -164,7 +165,7 @@ export const ImportForm = () => {
     if (isRepeatedAdd) {
       const isConfirmed = await prompt({
         title: "Add the same stock again?",
-        description: `This file was already added on ${getFullDate({ date: lastImportedAt, includeTime: true })}. Importing it again adds the units a second time.`,
+        description: `This file was already imported on ${getFullDate({ date: lastImportedAt, includeTime: true })}. Importing it again adds the units a second time.`,
         confirmText: "Add again",
         cancelText: "Cancel",
       })
@@ -215,7 +216,7 @@ export const ImportForm = () => {
               <FilePreview
                 filename={upload.file_name}
                 loading={isBusy}
-                activity={apply.isPending ? "Importing..." : "Checking..."}
+                activity={apply.isPending ? "Starting..." : "Checking..."}
                 actions={[{ actions: [{ label: "Remove", icon: <Trash />, onClick: removeFile }] }]}
               />
             ) : (

@@ -49,8 +49,7 @@ async function getFreePort() {
   return port
 }
 
-async function startServer() {
-  const port = Number(process.env.TEST_PORT) || (await getFreePort())
+async function startServer(port) {
   const server = spawn(process.execPath, [cli, "start", "-p", String(port)], { cwd: app, stdio: "inherit", env })
   const base = `http://127.0.0.1:${port}`
   for (let second = 0; second < START_TIMEOUT_SECONDS; second += 1) {
@@ -83,21 +82,28 @@ async function main() {
     // Seeding sends events too. Only those of the checks matter.
     fs.rmSync(env.TEST_EVENT_FILE, { force: true })
     await db.connect()
-    const { server, base } = await startServer()
+    const port = Number(process.env.TEST_PORT) || (await getFreePort())
+    let { server, base } = await startServer(port)
+    const stop = async () => {
+      const closed = new Promise((done) => server.once("exit", done))
+      if (server.exitCode === null && server.signalCode === null) {
+        server.kill("SIGKILL")
+        await closed
+      }
+    }
+    const start = async () => {
+      server = (await startServer(port)).server
+    }
     try {
       const seed = JSON.parse(fs.readFileSync(env.TEST_SEED_FILE, "utf8"))
-      const failures = await require("./checks.cjs")({ base, password: env.TEST_PASSWORD, db, seed, eventFile: env.TEST_EVENT_FILE })
+      const failures = await require("./checks.cjs")({ base, password: env.TEST_PASSWORD, db, seed, eventFile: env.TEST_EVENT_FILE, stop, start })
       if (failures > 0) process.exitCode = 1
       if (process.argv.includes("--serve")) {
         console.log(`READY ${base} a@example.invalid ${env.TEST_PASSWORD}`)
         await new Promise((done) => server.once("exit", done))
       }
     } finally {
-      const closed = new Promise((done) => server.once("exit", done))
-      if (server.exitCode === null && server.signalCode === null) {
-        server.kill()
-        await closed
-      }
+      await stop()
     }
   } finally {
     await db.end().catch(() => undefined)

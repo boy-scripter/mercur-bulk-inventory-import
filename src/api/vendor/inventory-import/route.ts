@@ -1,23 +1,25 @@
 import type { AuthenticatedMedusaRequest, MedusaResponse } from "@medusajs/framework/http"
-import type { ApplyImportResponse, ImportListResponse } from "../../../lib/api-types"
-import { INVENTORY_IMPORT_MODULE } from "../../../lib/constants"
-import { applyImport } from "../../../lib/import-file"
+import type { ImportListResponse, StartImportResponse } from "../../../lib/api-types"
+import { getImports, startImport } from "../../../lib/import-file"
+import { isWorkerBusy } from "../../../lib/import-store"
 import { applySchema, listSchema, parseInput } from "../../../lib/schemas"
 import { getActor, getSellerId } from "../../../lib/seller-context"
-import { toImportDto } from "../../../lib/to-dto"
-import type InventoryImportModuleService from "../../../modules/inventory-import/service"
+import { isUnfinished, toImportDto } from "../../../lib/to-dto"
+
+const ACCEPTED = 202
 
 export async function GET(req: AuthenticatedMedusaRequest, res: MedusaResponse<ImportListResponse>): Promise<void> {
   const { limit, offset } = parseInput(listSchema, req.query)
-  const imports = req.scope.resolve<InventoryImportModuleService>(INVENTORY_IMPORT_MODULE)
-  const [rows, count] = await imports.listAndCountInventoryImports(
-    { seller_id: getSellerId(req) },
+  const sellerId = getSellerId(req)
+  const [rows, count] = await getImports(req.scope).listAndCountInventoryImports(
+    { seller_id: sellerId },
     { take: limit, skip: offset, order: { created_at: "DESC" } }
   )
-  res.json({ imports: rows.map(toImportDto), count, limit, offset })
+  const isBusy = rows.some(({ status }) => isUnfinished(status)) && (await isWorkerBusy(req.scope, sellerId))
+  res.json({ imports: rows.map((row) => toImportDto(row, isBusy)), count, limit, offset })
 }
 
-export async function POST(req: AuthenticatedMedusaRequest, res: MedusaResponse<ApplyImportResponse>): Promise<void> {
+export async function POST(req: AuthenticatedMedusaRequest, res: MedusaResponse<StartImportResponse>): Promise<void> {
   const input = parseInput(applySchema, req.body)
-  res.json(await applyImport(req.scope, getActor(req), input))
+  res.status(ACCEPTED).json({ import: await startImport(req.scope, getActor(req), input) })
 }
